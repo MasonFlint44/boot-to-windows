@@ -4,5 +4,5 @@
   "description": "Adds \"Restart to Windows…\" to the power menu on UEFI dual-boot PCs. It restarts into Windows once; the restart after that goes back to your usual system. It sets the firmware's one-time BootNext variable and leaves GRUB and your boot order alone.\n\nAsks for an administrator password each time. Needs efibootmgr.",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
   "url": "https://github.com/MasonFlint44/boot-to-windows",
-  "version-name": "1.0.3"
+  "version-name": "2.0.0"
 }

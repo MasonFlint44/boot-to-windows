@@ -62,9 +62,6 @@ if [ -f /ext/metadata.json ]; then
         const m = JSON.parse(new TextDecoder().decode(GLib.file_get_contents(p)[1]));
         m['shell-version'] = [...new Set([...(m['shell-version'] || []), '$GNOME_MAJOR'])];
         GLib.file_set_contents(p, JSON.stringify(m, null, 2));"
-    if [ -d "$dest/schemas" ] && ls "$dest"/schemas/*.gschema.xml >/dev/null 2>&1; then
-        glib-compile-schemas "$dest/schemas"
-    fi
     chown -R tester:tester /home/tester/.local
 fi
 export EXT_UUID

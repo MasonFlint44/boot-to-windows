@@ -59,8 +59,8 @@ when you're done (`docker rmi btw-gnome:{45..50}`).
   `~/.local/share/gnome-shell/extensions/<uuid>/`. By default the running
   version is added to its `shell-version` so the version check can't block
   loading. `STRICT_METADATA=1` turns that off to test the committed list.
-  Schemas in `schemas/` get compiled. `ENABLE_AT_START=0` starts with only the
-  harness extension enabled, so tests can call `ext_enable` themselves.
+  `ENABLE_AT_START=0` starts with only the harness extension enabled, so tests
+  can call `ext_enable` themselves.
 
 ### Eval
 
