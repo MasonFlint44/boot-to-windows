@@ -1,7 +1,7 @@
 # Boot to Windows: notes for working on this repo
 
-GNOME Shell (45–50) Quick Settings toggle that sets UEFI `BootNext` so the
-next restart goes to Windows. README.md explains what it does and how; this
+GNOME Shell (45–50) extension that adds "Restart to Windows…" to the power
+menu, by setting UEFI `BootNext`. README.md explains what it does and how; this
 file is what to keep in mind when changing it.
 
 ## Commands
@@ -18,21 +18,16 @@ tests/integration/test-all.sh 50  # one version
 - The Docker images are ~1.8 GB each. Delete them after local runs
   (`docker rmi btw-gnome:{45..50}`); CI builds its own.
 - Before an extensions.gnome.org upload, run the reviewers' analyzer on the
-  zip in a throwaway venv: `pip install shexli && shexli build/*.zip`. The one
-  expected warning is EGO-P-007 (`helper/install.js`, `lib/helperCore.js`
-  aren't imported by extension.js/prefs.js; the root helper and the terminal
-  installer use them).
+  zip in a throwaway venv: `pip install shexli && shexli build/*.zip`.
 
 ## Layout
 
 - `extension/lib/`: pure modules (no GI imports, unit-tested directly):
-  `efivars` (parsers), `state` (snapshot → status), `presentation`,
-  `install` (helper manifest, install steps, status), `trust`, `helperCore`.
+  `efivars` (parsers), `state` (snapshot → status), `presentation`.
   Thin Gio layers: `firmware` (async reads), `writer` (pkexec, verify by
-  re-read), `notify` (45 vs 46+ notification API).
+  re-read), `restart` (GNOME's restart dialog), `notify` (45 vs 46+
+  notification API).
 - `extension.js`, `prefs.js`: UI only.
-- `extension/helper/`: the optional root helper (GJS), its polkit policy
-  and rule, and `install.js` (the terminal installer).
 - `tests/integration/`: real headless gnome-shell per version, fake efivars
   on a tmpfs, `pkexec`/`efibootmgr` shims. See its README.
 
@@ -43,28 +38,22 @@ tests/integration/test-all.sh 50  # one version
 - **Disarm = set BootNext to the default entry.** efibootmgr 18's
   `--delete-bootnext` is broken (validates Boot0001; fixed upstream in
   0ca99d4, unreleased).
-- **Nothing user-writable runs as root.** This is an extensions.gnome.org rule:
-  - the helper is used only when it, its libs, its policy, its rule (when
-    visible) and its parent folders are root-owned and not group/world
-    writable;
-  - the settings buttons run `pkexec /bin/sh -c "<install steps>"`, never
-    `pkexec` on a script from the extension folder.
-- **The helper's verbs `windows` and `default` are frozen.** Installed
-  helpers never update with the extension, so newer versions must keep
-  working with old ones. A unit test pins them.
-- **Trust info is three-valued:** file info, `MISSING` (not found), or `null`
-  (can't check, e.g. Fedora 39/40's unreadable `rules.d`). Only the polkit
-  rule may be `null` without disqualifying the helper.
+- **`pkexec efibootmgr --bootnext XXXX` is the only command.** The
+  extensions.gnome.org reviewer objected to more pkexec use than that. Use the
+  full path: root shouldn't run whatever `$PATH` finds.
+- **The power menu may not exist yet in `enable()`.** GNOME builds Quick
+  Settings asynchronously at login, so wait for it.
+- **`Reboot` only replies once the restart dialog is answered**, so the call
+  needs a long timeout. Canceling it rejects with `CANCELLED`.
 - **enable()/disable():** create nothing before `enable()`. Everything
   created or connected there is destroyed or disconnected in `destroy()` /
   `disable()`. Async results that land after destroy are dropped (check the
   cancellable).
 - **Shell code never does synchronous file IO.** Firmware reads are async
-  everywhere, the helper included (it runs a main loop).
+  everywhere.
 - Firmware strings go into widgets as plain text (`use_markup: false` set
   before the text), since `&` breaks markup on GNOME 45–47.
 - `shell-version` lists only versions whose CI row is green.
-- The helper only runs from its installed layout (`lib/` beside it).
 
 ## Releasing
 

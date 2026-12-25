@@ -9,9 +9,6 @@
 //
 // With a label, clicks that button, waits until it is done (no button says
 // "Waiting…" any more) and prints the page after.
-//
-// PROBE_NO_PKEXEC=1: hide pkexec from the page (PATH points nowhere), to
-// test what the page does when it can't start a command at all.
 
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
@@ -71,8 +68,6 @@ async function main() {
             printerr(`no button labelled ${click}: ${JSON.stringify(rows(window))}`);
             throw new Error('no such button');
         }
-        if (GLib.getenv('PROBE_NO_PKEXEC') === '1')
-            GLib.setenv('PATH', '/nonexistent', true);
         button.emit('clicked');
         const start = GLib.get_monotonic_time();
         await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {

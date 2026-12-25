@@ -9,7 +9,6 @@
 #   ENABLE_AT_START=1|0   put the extension in enabled-extensions before start (default 1)
 #   SHELL_ARGS      override gnome-shell arguments
 #   READY_TIMEOUT   seconds to wait for the shell (default 90)
-#   /hooks/root-setup.sh  optional, run as root before the session (ROOT_SETUP= in run.sh)
 #   STRICT_METADATA=1  don't add the running major to shell-version (test the real list)
 set -euo pipefail
 . /opt/harness/efivars.sh
@@ -69,16 +68,6 @@ if [ -f /ext/metadata.json ]; then
     chown -R tester:tester /home/tester/.local
 fi
 export EXT_UUID
-
-# --- optional root-side setup hook (e.g. install /usr/local/libexec/boot-to-windows/<helper>
-# or a polkit policy). Tests run as uid 1000 and the pkexec shim does NOT elevate,
-# so anything that must be root-owned goes here. Mounted by run.sh from ROOT_SETUP=.
-# Root job queue for the fake pkexec's "root" mode and tests' as_root.
-# shellcheck source=rootq.sh
-. /opt/harness/rootq.sh
-rootq_serve &
-
-if [ -f /hooks/root-setup.sh ]; then echo "[harness] running root-setup hook"; bash /hooks/root-setup.sh; fi
 
 # --- dconf (compiled offline; no dconf-service needed before start) ----------
 enabled="'harness@btw.test'"

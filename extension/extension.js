@@ -1,227 +1,173 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Quick Settings toggle that points UEFI BootNext at Windows for one restart.
+// Adds "Restart to Windows…" to the power menu in Quick Settings.
 
-import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 
 import {readSnapshot} from './lib/firmware.js';
-import {notifyClickable} from './lib/notify.js';
-import {ICON_FILE, NAME, TOGGLE_TITLE, presentation} from './lib/presentation.js';
+import {notifyWithAction} from './lib/notify.js';
+import {NAME, canRestartToWindows} from './lib/presentation.js';
+import {requestRestart} from './lib/restart.js';
 import {deriveState} from './lib/state.js';
 import {DismissedError, setNextBoot} from './lib/writer.js';
 
-const HIDDEN = {visible: false, checked: false, subtitle: null, header: '', canDisarm: false,
-    disarmLabel: ''};
+// Right below "Restart…", which comes after "Suspend". Hidden items count too.
+const MENU_POSITION = 2;
 
-const BootToWindowsToggle = GObject.registerClass({
-    Signals: {'state-changed': {}},
-}, class BootToWindowsToggle extends QuickMenuToggle {
-    _init(extension, gicon) {
-        super._init({
-            title: TOGGLE_TITLE,
-            gicon,
-            // We set `checked` ourselves, from what the firmware reports.
-            toggleMode: false,
-        });
-
-        // Screen readers would otherwise just say "Next Boot".
-        this.accessible_name = NAME;
-
-        this._extension = extension;
-        this._gicon = gicon;
+class RestartToWindows {
+    constructor(menu) {
         this._cancellable = new Gio.Cancellable();
-        this._seq = 0;
+        this._available = false;
         this._busy = false;
-        this._state = null;
-        this._suggestion = null;
+        this._notification = null;
 
-        this._restartItem = this.menu.addAction('Restart to Windows…',
-            () => this._restartToWindows());
-        // Labelled in _render(), with the default entry's name.
-        this._disarmItem = this.menu.addAction('',
-            () => this._write('default'));
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this.menu.addAction(`${NAME} Settings`,
-            () => this._extension.openPreferences());
+        this._menu = menu;
+        this._item = new PopupMenu.PopupMenuItem('Restart to Windows…');
+        this._item.connect('activate', () => this._restart());
+        this._menu.addMenuItem(this._item, MENU_POSITION);
 
-        this._clickedId = this.connect('clicked', () => this._onClicked());
-        this._menuOpenId = this.menu.connect('open-state-changed', (_m, open) => {
+        this._systemActions = SystemActions.getDefault();
+        this._canRestartId = this._systemActions.connect('notify::can-restart', () => this._sync());
+        // Boot entries can change while we're running.
+        this._menuOpenId = this._menu.connect('open-state-changed', (_menu, open) => {
             if (open)
-                this.refresh();
+                this._refresh();
         });
 
-        this._render();
-        this.refresh();
+        this._sync();
+        this._refresh();
     }
 
     destroy() {
         this._cancellable.cancel();
-        this.disconnect(this._clickedId);
-        this.menu.disconnect(this._menuOpenId);
-        if (this._suggestion) {
-            this._suggestion.disconnect(this._suggestionId);
-            this._suggestion.destroy();
-            this._suggestion = null;
-        }
-        super.destroy();
+        this._systemActions.disconnect(this._canRestartId);
+        this._menu.disconnect(this._menuOpenId);
+        this._closeNotification();
+        this._item.destroy();
+        this._item = null;
+        this._menu = null;
+        this._systemActions = null;
     }
 
-    get state() {
-        return this._state;
-    }
-
-    // Re-read the firmware. Stale results are dropped, and writes do their
-    // own re-read, so this does nothing while one is running.
-    async refresh() {
-        if (this._busy)
-            return;
-        const seq = ++this._seq;
+    async _refresh() {
         try {
             const state = deriveState(await readSnapshot(this._cancellable));
-            if (seq === this._seq && !this._cancellable.is_cancelled())
-                this._setState(state);
+            if (this._cancellable.is_cancelled())
+                return;
+            this._available = canRestartToWindows(state);
+            this._sync();
         } catch (e) {
             if (!this._cancellable.is_cancelled())
                 console.error(`${NAME}: reading firmware failed: ${e.message}`);
         }
     }
 
-    _setState(state) {
-        this._state = state;
-        this._render();
+    _sync() {
+        this._item.visible = this._available && this._systemActions.canRestart;
+        this._item.setSensitive(!this._busy);
     }
 
-    _render() {
-        // Stay hidden until the first read finishes.
-        const p = this._state ? presentation(this._state) : HIDDEN;
-        this.visible = p.visible;
-        this.checked = p.checked;
-        // Also greys out the menu arrow during a write.
-        this.reactive = !this._busy;
-        this.subtitle = this._busy ? 'Waiting…' : p.subtitle;
-        this.menu.setHeader(this._gicon, NAME, p.header);
-
-        this._restartItem.setSensitive(!this._busy && SystemActions.getDefault().canRestart);
-        this._disarmItem.label.text = p.disarmLabel;
-        this._disarmItem.visible = p.canDisarm;
-        this._disarmItem.setSensitive(!this._busy);
-        this.emit('state-changed');
-    }
-
-    _onClicked() {
-        if (this._busy || !this._state || !presentation(this._state).visible)
-            return;
-        this._write(this._state.status === 'armed' ? 'default' : 'windows');
-    }
-
-    // Returns true if the firmware ended up pointing at `target`.
-    async _write(target) {
-        if (this._busy)
-            return false;
+    // Returns true if the next boot is now `target`. Shows its own errors.
+    async _setNextBoot(target) {
         this._busy = true;
-        this._seq++; // ignore any refresh in flight, it'd show the old state
-        this._render();
+        this._sync();
         try {
-            const {state, route} = await setNextBoot(target, this._cancellable);
-            if (this._cancellable.is_cancelled())
-                return false;
-            this._busy = false;
-            this._setState(state);
-            if (route === 'password')
-                this._offerOneClick();
-            return true;
+            await setNextBoot(target, this._cancellable);
+            return !this._cancellable.is_cancelled();
         } catch (e) {
-            if (this._cancellable.is_cancelled())
-                return false;
-            this._busy = false;
-            if (!(e instanceof DismissedError))
+            if (!this._cancellable.is_cancelled() && !(e instanceof DismissedError))
                 Main.notify(NAME, e.message);
-            this._render();
-            this.refresh();
             return false;
+        } finally {
+            this._busy = false;
+            if (!this._cancellable.is_cancelled())
+                this._sync();
         }
     }
 
-    // After the first password prompt, suggest one-click mode (only ever once).
-    _offerOneClick() {
-        const settings = this._extension.getSettings();
-        if (settings.get_boolean('one-click-offered'))
+    async _restart() {
+        if (this._busy)
             return;
+        Main.panel.closeQuickSettings();
+        this._closeNotification();
+        if (!await this._setNextBoot('windows'))
+            return;
+
         try {
-            this._suggestion = notifyClickable('Skip the password next time?',
-                'Click to set up one-click mode in the settings.',
-                () => this._extension.openPreferences());
+            // GNOME's normal restart dialog.
+            await requestRestart(this._cancellable);
         } catch (e) {
-            // Don't mark it as offered, so we try again next time.
-            console.error(`${NAME}: showing the one-click suggestion failed: ${e.message}`);
-            return;
-        }
-        this._suggestionId = this._suggestion.connect('destroy', () => (this._suggestion = null));
-        settings.set_boolean('one-click-offered', true);
-    }
-
-    async _restartToWindows() {
-        if (!await this._write('windows'))
-            return;
-        // GNOME's normal restart dialog. If the user cancels it, Windows
-        // stays armed and the top-bar icon stays up.
-        try {
-            SystemActions.getDefault().activateRestart();
-        } catch (e) {
-            Main.notify(NAME, `Couldn't restart (${e.message}). Windows is still set for the next boot.`);
+            if (this._cancellable.is_cancelled())
+                return;
+            const canceled = e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
+            if (!canceled)
+                console.error(`${NAME}: restart failed: ${e.message}`);
+            this._offerUndo(canceled ? 'Restart canceled' : "Couldn't restart");
         }
     }
-});
 
-const BootToWindowsIndicator = GObject.registerClass(
-class BootToWindowsIndicator extends SystemIndicator {
-    _init(extension) {
-        super._init();
-
-        const gicon = Gio.FileIcon.new(Gio.File.new_for_path(`${extension.path}/icons/${ICON_FILE}`));
-
-        // Top-bar icon, shown while Windows is armed.
-        this._icon = this._addIndicator();
-        this._icon.gicon = gicon;
-        this._icon.visible = false;
-
-        this._toggle = new BootToWindowsToggle(extension, gicon);
-        this._stateId = this._toggle.connect('state-changed',
-            () => (this._icon.visible = this._toggle.state?.status === 'armed'));
-        this.quickSettingsItems.push(this._toggle);
-
-        // Re-read when Quick Settings opens, in case something else changed BootNext.
-        this._qsMenu = Main.panel.statusArea.quickSettings.menu;
-        this._qsMenuId = this._qsMenu.connect('open-state-changed', (_m, open) => {
-            if (open)
-                this._toggle.refresh();
-        });
+    // Windows is set as the next boot, but we didn't restart.
+    _offerUndo(title) {
+        this._closeNotification();
+        this._notification = notifyWithAction(title,
+            'Windows is still set for the next restart.',
+            'Undo', () => this._undo());
+        this._notificationId = this._notification.connect('destroy',
+            () => (this._notification = null));
     }
 
-    destroy() {
-        this._qsMenu.disconnect(this._qsMenuId);
-        this._toggle.disconnect(this._stateId);
-        this.quickSettingsItems.forEach(item => item.destroy());
-        this.quickSettingsItems = [];
-        super.destroy();
+    _closeNotification() {
+        const notification = this._notification;
+        if (!notification)
+            return;
+        notification.disconnect(this._notificationId);
+        this._notification = null;
+        notification.destroy();
     }
-});
+
+    async _undo() {
+        if (this._busy)
+            return;
+        // Clicking Undo closes the notification, so show it again if the
+        // password prompt was dismissed or the write failed.
+        if (!await this._setNextBoot('default') && !this._cancellable.is_cancelled())
+            this._offerUndo('Not undone');
+    }
+}
 
 export default class BootToWindowsExtension extends Extension {
     enable() {
-        this._indicator = new BootToWindowsIndicator(this);
-        Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
+        this._quickSettings = Main.panel.statusArea.quickSettings;
+        // At login we can get here before GNOME has built the power menu.
+        // It adds its indicators once it has, which changes last-child.
+        this._indicatorsId = this._quickSettings._indicators.connect('notify::last-child',
+            () => this._addItem());
+        this._addItem();
+    }
+
+    _addItem() {
+        const menu = this._quickSettings._system?._systemItem.menu;
+        if (!menu)
+            return;
+        this._stopWaiting();
+        this._restartToWindows = new RestartToWindows(menu);
+    }
+
+    _stopWaiting() {
+        if (this._indicatorsId)
+            this._quickSettings._indicators.disconnect(this._indicatorsId);
+        this._indicatorsId = null;
     }
 
     disable() {
-        this._indicator.destroy();
-        this._indicator = null;
+        this._stopWaiting();
+        this._quickSettings = null;
+        this._restartToWindows?.destroy();
+        this._restartToWindows = null;
     }
 }

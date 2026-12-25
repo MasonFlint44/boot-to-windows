@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Turns a firmware snapshot into the state the UI and the helper work from.
+// Turns a firmware snapshot into the state the UI works from.
 // No GI imports.
 
 /**

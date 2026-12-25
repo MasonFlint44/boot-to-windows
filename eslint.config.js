@@ -14,7 +14,7 @@ export default [
     {ignores: ['node_modules/', 'build/', 'tests/integration/out/']},
     js.configs.recommended,
     {
-        files: ['**/*.js', 'extension/helper/boot-to-windows-helper'],
+        files: ['**/*.js'],
         languageOptions: {
             ecmaVersion: 2023,
             sourceType: 'module',

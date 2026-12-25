@@ -106,8 +106,8 @@ test('state: targetEntry and reached', () => {
     assert.ok(reached(none, 'default'));
 });
 
-test('state: "as usual" is reachable from states the toggle hides', () => {
-    // Someone else pointed BootNext at the DVD; the toggle is hidden in
+test('state: "as usual" is reachable when the menu item is hidden', () => {
+    // Someone else pointed BootNext at the DVD; the item is hidden in
     // these states, but the settings page can still undo it.
     const winDefault = stateOf(firmwareFiles({entries: {0: WINDOWS, 2: UBUNTU, 3: DVD}, order: [0, 2], next: 3}));
     assert.equal(winDefault.status, 'windows-is-default');

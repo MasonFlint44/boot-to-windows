@@ -6,7 +6,6 @@
 #      OUT_DIR (default: tests/integration/.work/out-<major>)  logs + final efivars
 #      FIXTURE_EFIVARS=dir  seed efivars from a dir of real-format files instead of the default
 #      ENABLE_AT_START=0    start with the extension disabled (tests enable it via D-Bus)
-#      ROOT_SETUP=file.sh   run as root in the container before the session (install helpers)
 #      STRICT_METADATA=1    don't patch shell-version (verify the committed list)
 #      SHELL_ARGS, READY_TIMEOUT  passed through (see harness/entrypoint.sh)
 set -euo pipefail
@@ -40,7 +39,6 @@ args=(--rm --init
 [ -n "$test" ] && args+=(-v "$(cd "$(dirname "$test")" && pwd)/$(basename "$test"):/test/test.sh:ro")
 # The test's directory too, for helper files it uses (e.g. prefs-probe.js).
 [ -n "$test" ] && args+=(-v "$(cd "$(dirname "$test")" && pwd):/tests:ro")
-[ -n "${ROOT_SETUP:-}" ] && args+=(-v "$(cd "$(dirname "$ROOT_SETUP")" && pwd)/$(basename "$ROOT_SETUP"):/hooks/root-setup.sh:ro")
 [ -n "${FIXTURE_EFIVARS:-}" ] && args+=(-v "$(cd "$FIXTURE_EFIVARS" && pwd):/fixture-efivars:ro")
 
 start=$SECONDS

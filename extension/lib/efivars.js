@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Parsers for the UEFI variables we read. No GI imports, so the shell, the
-// root helper and the unit tests can all use them.
+// Parsers for the UEFI variables we read. No GI imports.
 //
 // An efivarfs file is 4 bytes of little-endian attributes followed by the
 // variable's data. The parsers take the whole file, attributes included.
@@ -137,7 +136,7 @@ export function parseLoadOption(bytes) {
 /**
  * Build a state.js Snapshot from efivarfs file contents. Variables that
  * don't parse are skipped and listed in `problems`, so one weird vendor
- * entry doesn't hide the toggle.
+ * entry doesn't hide the menu item.
  *
  * @param {boolean} efi  whether the efivars directory exists at all
  * @param {Map<string, Uint8Array>} files  efivarfs file name → contents

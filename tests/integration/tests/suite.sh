@@ -8,267 +8,218 @@
 #   ./run.sh <45..50> ../../extension tests/suite.sh
 #
 # Default fixture: Boot0000 "ubuntu" (default), Boot0001 "Windows Boot Manager",
-# no BootNext. No helper installed, so writes go to pkexec efibootmgr.
+# no BootNext.
 
 # Fail fast if the fake firmware didn't mount: every later step depends on it.
 [ -f "$(efivar_path Boot0001)" ] || fail "fixture efivars missing at $EFIVARS (see the harness warning above)"
 
-TITLE='Next Boot'
-T=$(qs_toggle_js "$TITLE")
-IND="Main.panel.statusArea.quickSettings._indicators.get_children().find(c => c._toggle?.title === \"$TITLE\")"
-NOTES='Main.messageTray.getSources().flatMap(s => s.notifications).filter(n => n.title === "Boot to Windows").map(n => n.body ?? n.bannerBodyText ?? "")'
+MENU='Main.panel.statusArea.quickSettings._system._systemItem.menu'
+ITEMS="$MENU._getMenuItems()"
+ITEM="$ITEMS.find(i => i.label?.text === 'Restart to Windows…')"
+E="Main.extensionManager.lookup('$EXT_UUID').stateObj._restartToWindows"
+notes_js() { printf '%s' "Main.messageTray.getSources().flatMap(s => s.notifications).filter(n => n.title === '$1')"; }
+CANCELED=$(notes_js 'Restart canceled')
+ERRORS=$(notes_js 'Boot to Windows')
 
-checked()  { shell_eval "$T.checked"; }
-subtitle() { shell_eval "$T.subtitle"; }
-icon_on()  { shell_eval "$IND._icon.visible"; }
-notes()    { shell_eval "$NOTES.length"; }
-click()    { shell_eval "$T.emit('clicked', 1)" >/dev/null; }
-open_qs()  { shell_eval 'Main.panel.statusArea.quickSettings.menu.open(false)' >/dev/null; }
-close_qs() { shell_eval 'Main.panel.statusArea.quickSettings.menu.close(false)' >/dev/null; }
-idle()     { wait_until 10 eval 'test "$(shellctl eval "$T._busy")" = false' || fail "still busy"; }
-wait_checked() { wait_until 10 eval "test \"\$(shellctl eval '$T.checked')\" = $1" || fail "checked never became $1"; }
+js_is()     { [ "$(shellctl eval "$1")" = "$2" ]; }
+wait_js()   { wait_until "${4:-10}" js_is "$1" "$2" || fail "$3: $1 is $(shellctl eval "$1"), not $2"; pass "$3"; }
+activate()  { shell_eval "$ITEM.activate(null)" >/dev/null; }
+open_menu() { shell_eval "Main.panel.statusArea.quickSettings.menu.open(false), $MENU.open(false), null" >/dev/null; }
+close_menu(){ shell_eval "$MENU.close(false), Main.panel.statusArea.quickSettings.menu.close(false), null" >/dev/null; }
+idle()      { wait_js "$E._busy" false "write finished"; }
+reboots()   { wc -l < "$HARNESS_RUN/reboot.log"; }
+reboots_are() { [ "$(reboots)" = "$1" ]; }
+answer()    { echo "$1" > "$HARNESS_RUN/reboot.answer.tmp"; mv "$HARNESS_RUN/reboot.answer.tmp" "$HARNESS_RUN/reboot.answer"; }
+# Click the notification's button. 45's actions are plain {label, callback}.
+undo()      { shell_eval "(n => { const a = n.actions[0]; if (a.activate) a.activate(); else { a.callback(); n.destroy(); } })(${1}[0]), null" >/dev/null; }
+
+# There's no gnome-session or logind here: fake the restart call, and tell the
+# shell that restarting is allowed.
+: > "$HARNESS_RUN/reboot.log"
+gjs -m /opt/harness/fake-session.js & FAKE_SESSION=$!
+trap 'kill $FAKE_SESSION 2>/dev/null' EXIT
+set_can_restart() {
+    shell_eval "(async () => {
+        const sa = (await import('resource:///org/gnome/shell/misc/systemActions.js')).getDefault();
+        Object.defineProperty(sa, 'canRestart', {get: () => $1, configurable: true});
+        sa.notify('can-restart');
+    })(), null" >/dev/null
+}
 
 log_mark
 
-log "1. loads with one toggle in the right initial state"
+log "1. loads with one item, right below Restart…"
 assert_ext_active
-assert_eq "$(shell_eval "$(qs_toggles_js "$TITLE").length")" 1 "exactly one toggle"
-wait_until 5 eval 'test "$(shellctl eval "$T.reactive")" = true' || fail "toggle never became clickable"
-assert_eq "$(checked)" false "unchecked with no BootNext"
-assert_eq "$(subtitle)" '"Ubuntu"' "subtitle names the default"
-assert_eq "$(shell_eval "$T.title")" '"Next Boot"' "short title"
-assert_eq "$(shell_eval "$T.accessible_name")" '"Boot to Windows"' "screen readers get the full name"
-assert_eq "$(icon_on)" false "top-bar icon hidden"
-assert_eq "$(shell_eval "$T.menu._headerTitle?.text ?? $T.menu._headerTitle?.get_text?.()")" '"Boot to Windows"' "menu header has the full name"
-assert_eq "$(shell_eval "$T.menu._headerSubtitle?.text ?? $T.menu._headerSubtitle?.get_text?.()")" '"Ubuntu"' "menu header names the default"
-assert_eq "$(shell_eval "$T.gicon.get_file().get_basename()")" '"boot-to-windows-symbolic.svg"' "toggle uses the bundled icon"
-assert_eq "$(shell_eval "$T.gicon.get_file().query_exists(null) && $IND._icon.gicon.equal($T.gicon)")" true "icon file is there; the top bar uses it too"
+wait_js "$ITEM.visible" false "hidden while restarting isn't allowed"
+set_can_restart true
+wait_js "$ITEM.visible" true "shown once it is"
+assert_eq "$(shell_eval "$ITEMS.filter(i => i.label?.text === 'Restart to Windows…').length")" 1 "exactly one item"
+assert_eq "$(shell_eval "$ITEMS.slice(0, 4).map(i => i.label.text)")" '["Suspend","Restart…","Restart to Windows…","Power Off…"]' "menu order"
+assert_eq "$(pkexec_calls)" "" "no command run just by loading"
 
-log "1b. a change that needs no write asks for nothing and suggests nothing"
-shim_reset
-shell_eval "$T._write('default')" >/dev/null; idle
-assert_eq "$(pkexec_calls)" "" "no pkexec"
-assert_eq "$(shell_eval "Main.messageTray.getSources().flatMap(s => s.notifications).filter(n => n.title === 'Skip the password next time?').length")" 0 "no suggestion"
-assert_eq "$(gsettings --schemadir "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID/schemas" get org.gnome.shell.extensions.boot-to-windows one-click-offered)" false "not marked as offered"
-assert_no_log_errors
-
-log "1c. a suggestion that fails to show isn't counted as offered"
-NUDGE='Main.messageTray.getSources().flatMap(s => s.notifications).filter(n => n.title === "Skip the password next time?")'
-offered() { gsettings --schemadir "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID/schemas" get org.gnome.shell.extensions.boot-to-windows one-click-offered; }
-# Break the message tray where notify.js hands the notification over
-# (46+: the shared system source; 45: Main.messageTray.add).
-shell_eval "(async () => {
-    const MT = await import('resource:///org/gnome/shell/ui/messageTray.js');
-    const target = MT.getSystemSource ? MT.getSystemSource() : Main.messageTray;
-    const method = MT.getSystemSource ? 'addNotification' : 'add';
-    target[method] = () => { throw new Error('tray is down'); };
-    global._btwUnbreak = () => delete target[method];
-})(), null" >/dev/null
-sleep 0.5
-shim_reset
-click; wait_checked true
-assert_eq "$(offered)" false "not marked as offered"
-assert_eq "$(shell_eval "$NUDGE.length")" 0 "nothing shown"
-shell_eval 'global._btwUnbreak()' >/dev/null
-click; wait_checked false
-wait_until 5 eval 'test "$(shellctl eval "$NUDGE.length")" = 1' || fail "suggestion not retried once the tray works"
-assert_eq "$(offered)" true "marked once shown"
-log_mark                                  # the deliberate failure above logged an error
-
-log "2. click arms Windows through pkexec efibootmgr, verified by re-read"
-shim_reset
-click
-wait_checked true
-assert_eq "$(bootnext)" 0001 "BootNext = Windows entry"
+log "2. click: password, BootNext, restart dialog"
+open_menu
+activate
+wait_until 10 reboots_are 1 || fail "restart dialog never requested"
+assert_eq "$(bootnext)" 0001 "BootNext = Windows entry before the restart"
 assert_eq "$(pkexec_calls)" "/usr/bin/efibootmgr --bootnext 0001" "pkexec argv"
-assert_eq "$(subtitle)" '"Windows"' "subtitle"
-assert_eq "$(shell_eval "$T._disarmItem.label.text")" '"Start Ubuntu next time"' "undo item names the default"
-assert_eq "$(icon_on)" true "top-bar icon shown while armed"
-assert_eq "$(shell_eval "$NUDGE.length")" 1 "still just the one suggestion"
+assert_eq "$(shell_eval 'Main.panel.statusArea.quickSettings.menu.isOpen')" false "Quick Settings closed"
 
-log "2b. clicking the suggestion opens the settings; it never comes back"
-shell_eval "(() => { const e = Main.extensionManager.lookup('$EXT_UUID').stateObj; global._btwPrefs = 0; e.openPreferences = () => global._btwPrefs++; })(), null" >/dev/null
-shell_eval "${NUDGE}[0].activate()" >/dev/null
-assert_eq "$(shell_eval global._btwPrefs)" 1 "settings opened"
+log "3. a dialog left open past D-Bus's default 25 s timeout isn't a failure"
+sleep 28
+assert_eq "$(shell_eval "$(notes_js "Couldn\\'t restart").length")" 0 "no error"
+assert_eq "$(shell_eval "$CANCELED.length")" 0 "not taken as canceled"
 
-log "3. click again disarms by pointing at the default (no --delete-bootnext)"
+log "4. canceling the restart offers to undo"
+answer cancel
+wait_js "$CANCELED.length" 1 "notification shown"
+assert_eq "$(shell_eval "${CANCELED}[0].actions.map(a => a.label ?? a._label)")" '["Undo"]' "with an Undo button"
+assert_eq "$(bootnext)" 0001 "Windows still set until then"
+
+log "5. dismissing the password while undoing keeps the offer"
+shim_reset; pkexec_mode dismiss
+undo "$CANCELED"
+AGAIN=$(notes_js 'Not undone')
+wait_js "$AGAIN.length" 1 "offered again"
+assert_eq "$(shell_eval "$CANCELED.length")" 0 "old notification gone"
+assert_eq "$(bootnext)" 0001 "BootNext untouched"
+
+log "6. undo points BootNext at the default (no --delete-bootnext)"
 shim_reset
-click
-wait_checked false
-assert_eq "$(bootnext)" 0000 "BootNext = default entry"
+undo "$AGAIN"
+wait_until 10 eval '[ "$(bootnext)" = 0000 ]' || fail "never undone"
+idle
 assert_eq "$(pkexec_calls)" "/usr/bin/efibootmgr --bootnext 0000" "pkexec argv"
-assert_eq "$(subtitle)" '"Ubuntu"' "back to the default"
-assert_eq "$(icon_on)" false "icon hidden again"
+assert_eq "$(shell_eval "$AGAIN.length")" 0 "notification gone"
 
-log "4. double click while busy runs exactly one write"
-shim_reset; pkexec_mode slow
-shell_eval "($T.emit('clicked', 1), $T.emit('clicked', 1), $T.emit('clicked', 1), null)" >/dev/null
-assert_eq "$(subtitle)" '"Waiting…"' "busy subtitle"
-assert_eq "$(shell_eval "$T.reactive")" false "not clickable while busy"
-idle
-assert_eq "$(wc -l < "$HARNESS_RUN/pkexec.log")" 1 "one pkexec call"
-assert_eq "$(checked)" true "armed"
-assert_eq "$(bootnext)" 0001 "BootNext = Windows"
-
-log "5. a refresh during a write cannot show stale state"
-shim_reset; pkexec_mode slow
-click                                    # disarm, slowly
-open_qs; close_qs                        # triggers refresh mid-write
-idle
-assert_eq "$(checked)" false "final state is the write's verified result"
-assert_eq "$(bootnext)" 0000 "BootNext = default"
+log "7. trying again after a cancel needs no second password"
 shim_reset
+activate; wait_until 10 reboots_are 2 || fail "no restart"
+answer cancel; wait_js "$CANCELED.length" 1 "canceled"
+shim_reset
+activate; wait_until 10 reboots_are 3 || fail "no restart"
+assert_eq "$(pkexec_calls)" "" "already set, so no pkexec"
+assert_eq "$(shell_eval "$CANCELED.length")" 0 "old notification gone"
 
-log "6. dismissing the password dialog: no write, no notification"
-before=$(notes)
-pkexec_mode dismiss
-click
+log "8. the restart fails for another reason: says so, offers undo"
+answer fail
+FAILED=$(notes_js "Couldn\\'t restart")
+wait_js "$FAILED.length" 1 "notification shown"
+log_mark                                  # that failure is logged on purpose
+undo "$FAILED"
+wait_until 10 eval '[ "$(bootnext)" = 0000 ]' || fail "never undone"
 idle
-assert_eq "$(checked)" false "still unchecked"
+
+log "9. dismissing the password: no write, no restart, no notification"
+before=$(shell_eval "$ERRORS.length")
+shim_reset; pkexec_mode dismiss
+activate; idle
 assert_eq "$(bootnext)" 0000 "BootNext untouched"
 assert_eq "$(efibootmgr_calls)" "" "efibootmgr never ran"
-assert_eq "$(notes)" "$before" "no notification for a dismissed prompt"
-assert_eq "$(shell_eval "$T.reactive")" true "clickable again"
-shim_reset
+assert_eq "$(reboots)" 3 "no restart"
+assert_eq "$(shell_eval "$ERRORS.length")" "$before" "no notification"
+assert_eq "$(shell_eval "$ITEM.sensitive")" true "clickable again"
 
-log "7. not authorized: notification, state unchanged"
-pkexec_mode deny
-click
+log "10. not authorized, or efibootmgr fails: notification, no restart"
+shim_reset; pkexec_mode deny
+activate
+wait_js "$ERRORS.some(n => /Not authorized/.test(n.body ?? n.bannerBodyText))" true "says not authorized"
 idle
-assert_eq "$(checked)" false "still unchecked"
-wait_until 5 eval 'test "$(notes)" -gt "$before"' || fail "no notification"
-assert_contains "$(shell_eval "$NOTES.at(-1)")" "Not authorized" "notification says why"
-shim_reset
-
-log "8. efibootmgr fails: notification, no false success"
-before=$(notes)
-efibootmgr_mode fail
-click
+shim_reset; efibootmgr_mode fail
+activate
+wait_js "$ERRORS.some(n => /Input.output error/.test(n.body ?? n.bannerBodyText))" true "says why efibootmgr failed"
 idle
-assert_eq "$(checked)" false "not checked after a failed write"
-wait_until 5 eval 'test "$(notes)" -gt "$before"' || fail "no notification"
-shim_reset
+assert_eq "$(reboots)" 3 "no restart"
 
-log "9. external change is picked up when Quick Settings opens"
-efivar_write BootNext "$(u16le 0001)"
-assert_eq "$(checked)" false "not yet re-read"
-open_qs
-wait_checked true
-assert_eq "$(icon_on)" true "icon follows"
-close_qs
-efivar_write BootNext "$(u16le 0000)"
-open_qs; wait_checked false; close_qs
+log "11. several clicks while busy run one write and one restart"
+shim_reset; pkexec_mode slow
+shell_eval "($ITEM.activate(null), $ITEM.activate(null), $ITEM.activate(null), null)" >/dev/null
+assert_eq "$(shell_eval "$ITEM.sensitive")" false "greyed out while busy"
+wait_until 10 reboots_are 4 || fail "no restart"
+sleep 1
+assert_eq "$(wc -l < "$HARNESS_RUN/pkexec.log")" 1 "one pkexec call"
+assert_eq "$(reboots)" 4 "one restart"
+answer cancel; wait_js "$CANCELED.length" 1 "canceled"
+shim_reset; undo "$CANCELED"; wait_until 10 eval '[ "$(bootnext)" = 0000 ]' || fail "never undone"
+idle
 
-log "10. BootNext set to another entry by someone else"
-efivar_boot_entry 0003 'UEFI:CD/DVD Drive' '\EFI\Boot\bootx64.efi'
-efivar_write BootNext "$(u16le 0003)"
-open_qs
-wait_until 5 eval 'test "$(subtitle)" = "\"UEFI:CD/DVD Drive\""' || fail "subtitle: $(subtitle)"
-assert_eq "$(checked)" false "not checked for another entry"
-assert_eq "$(shell_eval "$T._disarmItem.visible")" true "can undo it"
-close_qs
-efivar_write BootNext "$(u16le 0000)"
-efivar_delete Boot0003
-
-log "11. nothing to switch to: toggle hidden, comes back when it applies"
+log "12. nothing to switch to: item hidden, comes back when it applies"
 efivar_write BootOrder "$(u16list_hex 0001,0000)"   # Windows already default
-open_qs
-wait_until 5 eval 'test "$(shellctl eval "$T.visible")" = false' || fail "still visible when Windows is default"
-close_qs
+open_menu; wait_js "$ITEM.visible" false "hidden when Windows is the default"; close_menu
 efivar_write BootOrder "$(u16list_hex 0000,0001)"
 efivar_delete Boot0001                               # no Windows at all
-open_qs
-wait_until 5 eval 'test "$(shellctl eval "$T.visible")" = false' || fail "still visible with no Windows"
-close_qs
+sleep 0.5
+open_menu; wait_js "$ITEM.visible" false "hidden with no Windows"; close_menu
 efivar_boot_entry 0001 'Windows Boot Manager' '\EFI\Microsoft\Boot\bootmgfw.efi'
-open_qs
-wait_until 5 eval 'test "$(shellctl eval "$T.visible")" = true' || fail "never came back"
-close_qs
+mkdir "$(efivar_path Boot0004)"                      # a directory can't be read as a variable
+open_menu; wait_js "$ITEM.visible" true "back, despite an unreadable entry"; close_menu
 
-log "11b. another tool's BootNext can be undone in the settings, even with the toggle hidden"
-efivar_boot_entry 0003 'UEFI:CD/DVD Drive' '\EFI\Boot\bootx64.efi'
-efivar_write BootOrder "$(u16list_hex 0001,0000)"   # Windows is the default: toggle hidden
-efivar_write BootNext "$(u16le 0003)"
+log "13. settings page: status, unreadable entries, nothing to undo"
+rows=$(prefs_probe)
+assert_contains "$rows" '"title":"Status","subtitle":"Next restart starts Ubuntu"' "status"
+assert_contains "$rows" '"title":"Skipped (unreadable)","subtitle":"Boot0004: ' "unreadable entry listed"
+assert_contains "$rows" '"title":"efibootmgr","subtitle":"/usr/bin/efibootmgr"' "efibootmgr found"
+case $rows in *'"button"'*) fail "undo offered with nothing to undo: $rows" ;; esac
+pass "no button"
+rmdir "$(efivar_path Boot0004)"
+
+log "14. settings page undoes Windows, and other tools' one-time boots"
+efivar_write BootNext "$(u16le 0001)"
+shim_reset; pkexec_mode deny
+rows=$(prefs_probe 'Start Ubuntu')
+assert_contains "$rows" '{"toast":"Not authorized' "error shown"
+assert_contains "$rows" '"button":"Start Ubuntu"' "button usable again"
 shim_reset
+rows=$(prefs_probe 'Start Ubuntu')
+assert_eq "$(bootnext)" 0000 "BootNext = default"
+assert_contains "$rows" '"subtitle":"Next restart starts Ubuntu"' "page updated"
+efivar_boot_entry 0003 'UEFI:CD/DVD Drive' '\EFI\Boot\bootx64.efi'
+efivar_write BootOrder "$(u16list_hex 0001,0000)"   # Windows is the default: item hidden
+efivar_write BootNext "$(u16le 0003)"
 assert_contains "$(prefs_probe)" '"title":"Next restart","subtitle":"UEFI:CD/DVD Drive (Boot0003), once"' "pending boot shown"
-rows=$(prefs_probe 'Start Windows')
+prefs_probe 'Start Windows' >/dev/null
 assert_eq "$(bootnext)" 0001 "BootNext = the default (Windows, here)"
-assert_eq "$(pkexec_calls)" "/usr/bin/efibootmgr --bootnext 0001" "one write"
-case $rows in *'"button":"Start Windows"'*) fail "still offered: $rows" ;; esac
-pass "nothing left to undo"
 efivar_write BootOrder "$(u16list_hex 0000,0001)"
 efivar_write BootNext "$(u16le 0000)"
 efivar_delete Boot0003
 
-log "11c. an unreadable boot entry doesn't stop the toggle following the firmware"
-mkdir "$(efivar_path Boot0004)"                       # a directory can't be read as a variable
-efivar_write BootNext "$(u16le 0001)"
-open_qs; wait_checked true; close_qs
-assert_contains "$(prefs_probe)" '"title":"Skipped (unreadable)","subtitle":"Boot0004: ' "the settings list it"
-efivar_write BootNext "$(u16le 0000)"
-open_qs; wait_checked false; close_qs
-rmdir "$(efivar_path Boot0004)"
-
-log "12. Restart to Windows… arms, then hands off to GNOME's restart dialog"
-shim_reset
-# Stub the session restart (no gnome-session in the container) on the
-# SystemActions singleton the extension uses, and mark restart available.
-shell_eval "(async () => {
-    const SA = await import('resource:///org/gnome/shell/misc/systemActions.js');
-    const sa = SA.getDefault();
-    global._btwRestarts = 0;
-    sa.activateRestart = () => { global._btwRestarts++; };
-    Object.defineProperty(sa, 'canRestart', {get: () => true, configurable: true});
-})(), null" >/dev/null
-sleep 0.5
-shell_eval "$T._render()" >/dev/null
-assert_eq "$(shell_eval "$T._restartItem.getSensitive?.() ?? $T._restartItem.sensitive")" true "menu item enabled"
-shell_eval "$T._restartItem.activate(null)" >/dev/null
-wait_until 10 eval 'test "$(shellctl eval global._btwRestarts)" = 1' || fail "restart dialog never requested"
-assert_eq "$(bootnext)" 0001 "armed before restart"
-assert_eq "$(pkexec_calls)" "/usr/bin/efibootmgr --bootnext 0001" "one write"
-
-log "13. restart is NOT requested if arming fails"
-shim_reset
-shell_eval "$T._write('default')" >/dev/null; idle
-shim_reset; pkexec_mode dismiss
-shell_eval "$T._restartItem.activate(null)" >/dev/null
-idle
-assert_eq "$(shell_eval global._btwRestarts)" 1 "no second restart"
-shim_reset
-
-log "14. disable mid-write: no errors from a destroyed toggle"
-pkexec_mode slow
-click
+log "15. disable mid-write: no errors, no restart afterwards"
+open_menu; wait_js "$ITEM.visible" true "item back"; close_menu
+shim_reset; pkexec_mode slow
+activate
 ext_disable "$EXT_UUID"; wait_ext_state "$EXT_UUID" INACTIVE
 sleep 4                                  # let the slow pkexec finish
-assert_eq "$(shell_eval "$(qs_toggles_js "$TITLE").length")" 0 "toggle gone"
+assert_eq "$(shell_eval "$ITEMS.some(i => i.label?.text === 'Restart to Windows…')")" false "item gone"
+assert_eq "$(reboots)" 4 "no restart"
+efivar_write BootNext "$(u16le 0000)"
 shim_reset
+
+log "16. disable while the restart dialog is open, and with an undo offer showing"
 ext_enable "$EXT_UUID"; wait_ext_state "$EXT_UUID" ACTIVE
+wait_js "$ITEM.visible" true "item back"
+activate; wait_until 10 reboots_are 5 || fail "no restart"
+ext_disable "$EXT_UUID"; wait_ext_state "$EXT_UUID" INACTIVE
+answer cancel; sleep 1
+assert_eq "$(shell_eval "$CANCELED.length")" 0 "nothing shown after disable"
+ext_enable "$EXT_UUID"; wait_ext_state "$EXT_UUID" ACTIVE
+wait_js "$ITEM.visible" true "item back"
+activate; wait_until 10 reboots_are 6 || fail "no restart"
+answer cancel; wait_js "$CANCELED.length" 1 "undo offered"
+ext_disable "$EXT_UUID"; wait_ext_state "$EXT_UUID" INACTIVE
+assert_eq "$(shell_eval "$CANCELED.length")" 0 "notification removed on disable"
 
-log "15. disable/enable cycles leave exactly one toggle and one indicator"
+log "17. disable/enable cycles leave exactly one item, and GNOME's own intact"
 for i in 1 2 3; do
-    ext_disable "$EXT_UUID"; wait_ext_state "$EXT_UUID" INACTIVE
-    assert_eq "$(shell_eval "$(qs_toggles_js "$TITLE").length")" 0 "cycle $i: gone"
     ext_enable "$EXT_UUID"; wait_ext_state "$EXT_UUID" ACTIVE
-    assert_eq "$(shell_eval "$(qs_toggles_js "$TITLE").length")" 1 "cycle $i: one toggle"
+    assert_eq "$(shell_eval "$ITEMS.filter(i => i.label?.text === 'Restart to Windows…').length")" 1 "cycle $i: one item"
+    ext_disable "$EXT_UUID"; wait_ext_state "$EXT_UUID" INACTIVE
+    assert_eq "$(shell_eval "$ITEMS.slice(0, 3).map(i => i.label.text)")" '["Suspend","Restart…","Power Off…"]' "cycle $i: gone"
 done
-assert_eq "$(shell_eval "Main.panel.statusArea.quickSettings._indicators.get_children().filter(c => c._toggle?.title === \"$TITLE\").length")" 1 "one indicator"
 
-log "16. clean logs, and the suggestion was shown only once"
-assert_eq "$(shell_eval "Main.messageTray.getSources().flatMap(s => s.notifications).filter(n => n.title === 'Skip the password next time?').length")" 0 "no new suggestion after the first (the first was dismissed by activating it)"
-assert_eq "$(gsettings --schemadir "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID/schemas" get org.gnome.shell.extensions.boot-to-windows one-click-offered)" true "remembered in settings"
+log "18. clean logs"
 assert_eq "$(shellctl errors "$EXT_UUID")" "" "GetExtensionErrors empty"
 assert_no_log_errors
-if grep -n "already disposed\|has been already disposed" "$HARNESS_RUN/shell.log"; then
+if grep -n "already disposed" "$HARNESS_RUN/shell.log"; then
     fail "disposed-object warnings in the shell log"
 fi
 pass "no disposed-object warnings"
-
-log "17. preferences page without the helper offers to enable it"
-rows=$(prefs_probe)
-assert_contains "$rows" '"title":"One-click status","subtitle":"Off. Every change asks for an administrator password."' "status"
-assert_contains "$rows" '"title":"Enable one-click switching"' "enable offered"
-assert_contains "$rows" '"title":"Install or update","subtitle":"sudo gjs -m ~/.local/share/gnome-shell/extensions/boot-to-windows@masonflint.com/helper/install.js"' "short terminal command shown"
-case $rows in *'"title":"Turn off one-click switching"'*) fail "remove offered with nothing installed" ;; esac
-pass "no remove button"

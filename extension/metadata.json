@@ -1,9 +1,8 @@
 {
   "uuid": "boot-to-windows@masonflint.com",
   "name": "Boot to Windows",
-  "description": "A Quick Settings toggle for UEFI dual-boot PCs that restarts into Windows once, then goes back to your usual system. It sets the firmware's one-time BootNext variable and leaves GRUB and your boot order alone.\n\nEach change asks for your password unless you set up the optional one-click helper in the settings. The settings page can also copy the helper's setup commands to your clipboard.",
+  "description": "Adds \"Restart to Windows…\" to the power menu on UEFI dual-boot PCs. It restarts into Windows once; the restart after that goes back to your usual system. It sets the firmware's one-time BootNext variable and leaves GRUB and your boot order alone.\n\nAsks for an administrator password each time. Needs efibootmgr.",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
-  "settings-schema": "org.gnome.shell.extensions.boot-to-windows",
   "url": "https://github.com/MasonFlint44/boot-to-windows",
   "version-name": "1.0.3"
 }

@@ -3,8 +3,6 @@
 # Env: EXT_UUID (extension under test), GNOME_MAJOR, HARNESS_RUN.
 # shellcheck source=efivars.sh
 . /opt/harness/efivars.sh
-# shellcheck source=rootq.sh
-. /opt/harness/rootq.sh
 
 shellctl() { gjs -m /opt/harness/shellctl.js "$@"; }
 
@@ -56,17 +54,11 @@ $e"
     pass "no shell-log errors mention ${1:-$EXT_UUID}"
 }
 
-# Quick Settings: JS expression yielding the QuickToggle(s) whose title matches.
-qs_toggles_js() {
-    printf '%s' "Main.panel.statusArea.quickSettings.menu._grid.get_children().filter(c => c.title === $(printf '%s' "$1" | sed 's/["\\]/\\&/g; s/.*/"&"/'))"
-}
-qs_toggle_js() { printf '(%s)[0]' "$(qs_toggles_js "$1")"; }
-
 # Shim logs
 shim_reset() { : > "$HARNESS_RUN/pkexec.log"; : > "$HARNESS_RUN/efibootmgr.log"; rm -f "$HARNESS_RUN"/*.mode; }
 pkexec_calls() { cat "$HARNESS_RUN/pkexec.log"; }
 efibootmgr_calls() { cat "$HARNESS_RUN/efibootmgr.log"; }
-pkexec_mode() { echo "$1" > "$HARNESS_RUN/pkexec.mode"; }          # allow|dismiss|deny|slow|root
+pkexec_mode() { echo "$1" > "$HARNESS_RUN/pkexec.mode"; }          # allow|dismiss|deny|slow
 efibootmgr_mode() { echo "$1" > "$HARNESS_RUN/efibootmgr.mode"; }  # ok|fail
 bootnext() { local h; h=$(efivar_data_hex BootNext) && hex_u16list "$h"; }   # "0001" or empty/1
 

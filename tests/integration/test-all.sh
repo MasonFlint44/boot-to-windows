@@ -10,22 +10,19 @@ cd "$(dirname "$0")" || exit
 EXT=../../extension
 mapfile -t versions < <(if [ $# -gt 0 ]; then printf '%s\n' "$@"; else
     python3 -c 'import json;print("\n".join(json.load(open("../../extension/metadata.json"))["shell-version"]))'; fi)
-# test script | root-setup hook | extension | strict shell-version check
+# test script | extension | strict shell-version check
 suites=(
-    "tests/suite.sh||$EXT|1"
-    "tests/prefs-buttons.sh||$EXT|1"
-    "tests/helper.sh|hooks/install-helper.sh|$EXT|1"
-    "tests/helper-tampered.sh|hooks/install-helper-tampered.sh|$EXT|1"
+    "tests/suite.sh|$EXT|1"
     # Harness self-tests: the assertions and the version gate can fail.
-    "selftest/expect-failures.sh||selftest/broken-extension|0"
-    "selftest/expect-out-of-date.sh||selftest/broken-extension|1"
+    "selftest/expect-failures.sh|selftest/broken-extension|0"
+    "selftest/expect-out-of-date.sh|selftest/broken-extension|1"
 )
 mkdir -p .work
 run_one() {
-    local v=$1 s hook ext strict name
-    IFS='|' read -r s hook ext strict <<< "$2"
+    local v=$1 s ext strict name
+    IFS='|' read -r s ext strict <<< "$2"
     name=$(basename "$s" .sh)
-    if ROOT_SETUP=$hook STRICT_METADATA=$strict OUT_DIR="$PWD/.work/out-$v-$name" ./run.sh "$v" "$ext" "$s" > ".work/$v-$name.log" 2>&1
+    if STRICT_METADATA=$strict OUT_DIR="$PWD/.work/out-$v-$name" ./run.sh "$v" "$ext" "$s" > ".work/$v-$name.log" 2>&1
     then echo "PASS  GNOME $v  $name"
     else
         echo "FAIL  GNOME $v  $name  (.work/$v-$name.log)"

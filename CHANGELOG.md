@@ -5,6 +5,18 @@ uploads on its own (1, 2, 3…), separately from these.
 
 ## [Unreleased]
 
+### Changed
+
+- The Quick Settings toggle is replaced by "Restart to Windows…" in the power
+  menu. It asks for a password and opens the restart dialog. If you cancel the
+  restart, a notification offers to undo it.
+
+### Removed
+
+- One-click mode and its root helper. Every change asks for a password. The
+  README says how to remove a helper that's already installed.
+- The top-bar icon.
+
 ## [1.0.3] - 2026-10-26
 
 ### Changed

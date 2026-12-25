@@ -12,17 +12,12 @@ script that drives the shell over D-Bus (`org.gnome.Shell.Extensions` and
 
 ./run.sh <45..50> <extension-dir> [test-script]
 ./run.sh 50 ../../extension tests/suite.sh                                  # one suite
-ROOT_SETUP=hooks/install-helper.sh ./run.sh 50 ../../extension tests/helper.sh
 ./run.sh 48 selftest/broken-extension selftest/expect-failures.sh           # harness self-test
 STRICT_METADATA=1 ./run.sh 46 selftest/broken-extension selftest/expect-out-of-date.sh
 ```
 
-Suites in `tests/`:
-
-- `suite.sh`: the password route, races, restart, hiding, the settings page
-- `prefs-buttons.sh`: the settings page's buttons, actually run as root
-- `helper.sh`: the one-click route
-- `helper-tampered.sh`: an unsafe helper install gets ignored
+`tests/suite.sh` covers the menu item, password prompt, restart and undo,
+races, hiding, and the settings page.
 
 The self-tests in `selftest/` make sure the harness can fail: a broken
 extension has to be caught, and the strict version check has to reject a
@@ -79,14 +74,13 @@ mode" notification, which doesn't matter here.
 From a test:
 
 ```sh
-T=$(qs_toggle_js 'Next Boot')         # (Main.panel.statusArea.quickSettings.menu._grid.get_children().filter(c => c.title === "Next Boot"))[0]
-shell_eval "$T.checked"               # -> false   (JSON-stringified result)
-shell_eval "$T.subtitle"              # -> null
-shell_eval "$T.emit('clicked', 1)"    # simulate a click
-shell_eval "$T.refresh()"             # call any method on the toggle
+M='Main.panel.statusArea.quickSettings._system._systemItem.menu'
+shell_eval "$M._getMenuItems().map(i => i.label.text)"   # JSON-stringified result
+shell_eval "$M._getMenuItems()[2].activate(null)"        # simulate a click
 ```
 
-`menu._grid` is private, but it's there on 45–50.
+`_system` and `_systemItem` are private, but they're there on 45–50 (the
+extension uses them too).
 
 ### Fake firmware
 
@@ -109,17 +103,15 @@ shell_eval "$T.refresh()"             # call any method on the toggle
 - The `/usr/bin/pkexec` shim logs its arguments to `pkexec.log` and runs the
   command as the same user, without elevating. Like real pkexec it wants an
   absolute path. `pkexec_mode dismiss|deny` exits 126/127 with pkexec's
-  error text, `slow` waits 3 s first, and `root` runs the command as root
-  through the harness's root job queue, as if the prompt was approved.
+  error text, and `slow` waits 3 s first.
 - The `/usr/bin/efibootmgr` fake logs its arguments and supports
   `-n/--bootnext XXXX` (rejecting entries that don't exist),
   `-N/--delete-bootnext`, `-o/--bootorder` and a listing in the real format.
   `efibootmgr_mode fail` makes it exit 1.
-- Tests run as uid 1000, so the helper has to be installed root-owned from a
-  hook: `ROOT_SETUP=path/to/setup.sh ./run.sh …` runs the script as root
-  before the session starts. Since the pkexec shim runs the helper as
-  `tester`, its writes to the fixture efivars work. The tmpfs isn't efivarfs,
-  though, so there's no immutable flag and nothing validates writes.
+- The tmpfs isn't efivarfs, so there's no immutable flag and nothing validates
+  writes.
+- There's no gnome-session either. `harness/fake-session.js` stands in for its
+  `Reboot` call and answers when the test writes to `reboot.answer`.
 
 ## Test script API (`harness/lib.sh`)
 
@@ -129,8 +121,8 @@ shell_eval "$T.refresh()"             # call any method on the toggle
 `assert_ext_active [UUID]` (ACTIVE with no errors), `log_mark` +
 `assert_no_log_errors [UUID]` (JS ERROR / CRITICAL blocks mentioning the
 uuid), `assert_eq`, `assert_contains`, `wait_until SECS cmd…` (use
-`eval '…'` for conditions with `$(…)`), `qs_toggles_js`/`qs_toggle_js TITLE`,
-`shim_reset`, `pkexec_calls`, `efibootmgr_calls`, `pkexec_mode`,
+`eval '…'` for conditions with `$(…)`), `shim_reset`,
+`pkexec_calls`, `efibootmgr_calls`, `pkexec_mode`,
 `efibootmgr_mode`, `bootnext`. Test scripts are sourced with `set -e`, and
 `$EXT_UUID`, `$GNOME_MAJOR` and `$HARNESS_RUN` are set.
 
@@ -154,24 +146,22 @@ uuid), `assert_eq`, `assert_contains`, `wait_until SECS cmd…` (use
 `.github/workflows/ci.yml` runs `test-all.sh <major>` for each of 45–50 on
 `ubuntu-24.04` and uploads `.work/` (it's hidden, hence
 `include-hidden-files: true`). Each job builds its own image in a minute or
-two. Two things are different from a desktop, and the harness handles both:
+two. One thing is different from a desktop:
 Ubuntu's AppArmor `docker-default` profile blocks writes under
-`/sys/firmware` (so `run.sh` passes `apparmor=unconfined`), and `sudo` inside
-the container fails under PAM (so root work goes through the root job queue
-in `harness/rootq.sh`).
+`/sys/firmware`, so `run.sh` passes `apparmor=unconfined`.
 
 ## Layout
 
 ```
 Dockerfile                    one file, ARG FEDORA (+ ARCHIVE)
 run.sh                        host driver
-harness/entrypoint.sh         root: system bus, fixture efivars, ext install, dconf, hook
+harness/entrypoint.sh         root: system bus, fixture efivars, ext install, dconf
 harness/session.sh            tester: start shell, wait for ready, source test, teardown
 harness/lib.sh, efivars.sh    test helpers
+harness/fake-session.js       fake org.gnome.SessionManager Reboot
 harness/shellctl.js           gjs D-Bus client (Eval, extension info/state/enable/disable)
 harness/shims/                pkexec, efibootmgr fakes
 harness/harness-extension/    harness@btw.test (turns on unsafe mode for Eval)
-hooks/                        ROOT_SETUP scripts (install the helper like a user would)
-tests/                        the suites, plus prefs-probe.js (builds the real settings page)
+tests/                        the suite, plus prefs-probe.js (builds the real settings page)
 selftest/                     checks that the harness can fail (run by test-all.sh)
 ```
